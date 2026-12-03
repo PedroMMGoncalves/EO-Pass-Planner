@@ -1,5 +1,5 @@
 {
- "version": "2026-11-10.5",
+ "version": "2026-12-03.1",
  "schema_note": "One entry per instrument on a platform. Rules in scripts/validate_catalogue.py. 'unverified_fields' lists fields whose values have not yet been checked against a cited source.",
  "entries": [
   {
@@ -2397,8 +2397,8 @@
     "sar_l"
    ],
    "status": "active",
-   "status_note": "Maintenance operation 18 Oct - 15 Nov 2026 (JST): nominal observations suspended, no new tasking, data non-calibrated. Late-phase operation: duty cycle reduced to 30%; observations restricted in some regions outside Japan (radio-interference countermeasures).",
-   "note_expires": "2026-11-16",
+   "status_note": "Listed as in operation by JAXA. After the maintenance operation of 18 Oct - 15 Nov 2026 (JST), the resumption of nominal observations could not be confirmed: the JAXA EORC and PASCO websites have been offline since a security incident in November 2026, and PASCO takes tasking requests by email meanwhile. Late-phase operation: duty cycle reduced to 30%; observations restricted in some regions outside Japan (radio-interference countermeasures).",
+   "note_expires": "2026-12-31",
    "acquisition": "partial",
    "acquisition_note": "Basic Observation Scenario 4th ed.: global Stripmap 10 m given lower priority since ALOS-4 took over global mapping; ScanSAR 350 km continues for wetlands/deforestation, polar and crustal deformation; Japan mostly left-looking. Default mode = Fine F2 group (beams 5-7, 70 km each); one beam per pass, so the incidence range is an envelope of 3 beams.",
    "pass_filter": "any",
@@ -2465,6 +2465,21 @@
     },
     {
      "field": "status",
+     "url": "https://www.satnavi.jaxa.jp/ja/project/alos-2/index.html",
+     "accessed": "2026-12-03"
+    },
+    {
+     "field": "status",
+     "url": "https://www.satnavi.jaxa.jp/ja/news/2026/11/24/13286/index.html",
+     "accessed": "2026-12-03"
+    },
+    {
+     "field": "status",
+     "url": "https://alos-pasco.com/en/",
+     "accessed": "2026-12-03"
+    },
+    {
+     "field": "status",
      "url": "https://www.eorc.jaxa.jp/ALOS/en/alos-2/pdf/Notice_Regarding_ALOS-2_Observation_Images_During_Maintenance_Operations_en.pdf",
      "accessed": "2026-11-10"
     },
@@ -2476,7 +2491,7 @@
     {
      "field": "status",
      "url": "https://space.oscar.wmo.int/satellites/view/alos_2",
-     "accessed": "2026-11-10"
+     "accessed": "2026-12-03"
     },
     {
      "field": "acquisition_note",

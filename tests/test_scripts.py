@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +77,77 @@ class OmmRecords(unittest.TestCase):
     def test_history_keeps_omm(self):
         day = ud.merge_history({}, {"100690": {"omm": self.omm, "epoch": "2026-11-10T03:06:33.99Z"}})
         self.assertIn("omm", day["100690"][0])
+
+
+class FakeResponse:
+    def __init__(self, status, text=""):
+        self.status_code = status
+        self.text = text
+
+
+class FakeSession:
+    """Serves the ISS TLE for CATNR 25544; `fail` gives the number of failed
+    requests per catalogue number before it answers (None: always fails)."""
+
+    def __init__(self, fail=None, status=503):
+        self.fail = dict(fail or {})
+        self.status = status
+        self.calls = []
+
+    def get(self, url, params=None, timeout=None):
+        n = params["CATNR"]
+        self.calls.append(n)
+        left = self.fail.get(n, 0)
+        if left is None or left > 0:
+            if left:
+                self.fail[n] = left - 1
+            return FakeResponse(self.status, "Service Unavailable")
+        return FakeResponse(200, "\n".join(ISS) + "\n")
+
+
+@mock.patch.object(ud.time, "sleep", lambda s: None)
+class FetchResilience(unittest.TestCase):
+    CAT = {"entries": [{"id": "ISS", "norad_id": 25544, "object_name": "ISS (ZARYA)"}]}
+    NOW = dt.datetime(2026, 12, 3, 14, 0, tzinfo=dt.timezone.utc)
+    OLD = {"25544": {"name": "ISS (ZARYA)", "line1": "old", "line2": "old", "epoch": "2026-12-02T00:00:00.00Z"}}
+
+    def test_short_outage_recovers_on_second_pass(self):
+        s = FakeSession(fail={25544: ud.ATTEMPTS})
+        r = ud.fetch_tles(self.CAT, self.OLD, self.NOW, session=s)
+        self.assertEqual((r.errors, r.warnings, r.failing_since), ([], [], {}))
+        self.assertEqual(r.tles["25544"]["line1"], ISS[1])
+
+    def test_failure_keeps_previous_elements_as_warning(self):
+        r = ud.fetch_tles(self.CAT, self.OLD, self.NOW, session=FakeSession(fail={25544: None}))
+        self.assertEqual(r.errors, [])
+        self.assertEqual(len(r.warnings), 1)
+        self.assertEqual(r.tles["25544"], self.OLD["25544"])
+        self.assertEqual(r.failing_since, {"25544": ud.iso(self.NOW)})
+
+    def test_persistent_failure_is_error(self):
+        since = {"25544": ud.iso(self.NOW - dt.timedelta(hours=ud.PERSISTENT_FAILURE_H))}
+        r = ud.fetch_tles(self.CAT, self.OLD, self.NOW, since, session=FakeSession(fail={25544: None}))
+        self.assertEqual(len(r.errors), 1)
+        self.assertEqual(r.failing_since, since)
+
+    def test_failure_without_previous_elements_is_error(self):
+        r = ud.fetch_tles(self.CAT, {}, self.NOW, session=FakeSession(fail={25544: None}))
+        self.assertEqual(len(r.errors), 1)
+        self.assertNotIn("25544", r.tles)
+
+    def test_client_error_is_not_retried(self):
+        s = FakeSession(fail={25544: None}, status=404)
+        ud.fetch_tles(self.CAT, self.OLD, self.NOW, session=s)
+        self.assertEqual(len(s.calls), 2)  # one request per pass
+
+    def test_outage_stops_querying(self):
+        cat = {"entries": [{"id": f"S{n}", "norad_id": n, "object_name": f"S{n}"} for n in range(1, 21)]}
+        old = {str(n): {"name": f"S{n}", "epoch": "2026-12-02T00:00:00.00Z"} for n in range(1, 21)}
+        s = FakeSession(fail={n: None for n in range(1, 21)})
+        r = ud.fetch_tles(cat, old, self.NOW, session=s)
+        self.assertTrue(r.unavailable)
+        self.assertEqual(len(s.calls), 2 * ud.BREAKER * ud.ATTEMPTS)
+        self.assertEqual((len(r.errors), len(r.warnings)), (0, 20))
 
 
 class CatalogueValidation(unittest.TestCase):

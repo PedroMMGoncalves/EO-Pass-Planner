@@ -16,7 +16,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 
@@ -29,10 +29,12 @@ jobs:
       - name: Fetch data
         id: fetch
         # The script writes good data even when some sources fail (exit 1),
-        # so commit first and fail the job afterwards.
+        # so commit first and fail the job afterwards. Short CelesTrak outages
+        # are warnings (previous elements kept), not failures. Unbuffered
+        # output keeps the log readable if the step is cancelled.
         run: |
           set +e
-          python scripts/update_data.py --changes-file "$RUNNER_TEMP/changes.txt"
+          python -u scripts/update_data.py --changes-file "$RUNNER_TEMP/changes.txt"
           echo "code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Validate catalogue against fetched names

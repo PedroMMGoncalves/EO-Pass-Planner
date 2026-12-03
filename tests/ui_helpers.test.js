@@ -7,7 +7,8 @@ import { predictPasses } from '../js/engine.js';
 import { bestPass, answerSentence, absences } from '../js/absences.js';
 import { passesToCsv } from '../js/export.js';
 import { makeTrackers, positions, tracks, nightPolygon } from '../js/live.js';
-import { setLang, formatDay, isoLocal, utcOffset } from '../js/i18n.js';
+import { setLang, formatDay, isoLocal, utcOffset, t } from '../js/i18n.js';
+import { sourceStatus } from '../js/cards.js';
 import { solarElevation } from '../js/sun.js';
 
 const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), 'utf8'));
@@ -93,4 +94,15 @@ test('live layer: positions, unwrapped tracks, night polygon', () => {
   assert.ok(ring.length > 100);
   const [lon, lat] = ring[Math.floor(ring.length / 4)];
   assert.ok(Math.abs(solarElevation(now, lat, lon)) < 1.5, 'terminator points have sun near 0°');
+});
+
+test('freshness: source status separates errors from kept elements', () => {
+  setLang('en');
+  assert.equal(sourceStatus({ ok: true, errors: [], warnings: [] }, t), 'no errors');
+  assert.equal(sourceStatus({ ok: true, errors: [], warnings: ['a', 'b'] }, t), 'no errors; 2 satellites keep their previous orbital elements');
+  assert.equal(sourceStatus({ ok: false, errors: ['x'], warnings: ['a'] }, t), '1 error');
+  assert.equal(sourceStatus({}, t), 'not available');
+  assert.equal(t('fresh_src_constellations'), 'Commercial constellations (CelesTrak)');
+  setLang('pt');
+  assert.equal(sourceStatus({ ok: true, warnings: ['a'] }, t), 'sem erros; 1 satélite mantém os elementos orbitais anteriores');
 });

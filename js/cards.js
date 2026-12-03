@@ -64,13 +64,21 @@ export function openCard(dialog, e, { t, lang, swathSummary }) {
   if (!dialog.open) dialog.showModal();
 }
 
+/** Status of one data source: errors, or satellites that kept their previous elements. */
+export function sourceStatus(s, t) {
+  if (s.ok === false) return t(s.errors.length === 1 ? 'fresh_fail_one' : 'fresh_fail', { n: s.errors.length });
+  if (!s.ok) return t('fresh_na');
+  const n = s.warnings?.length ?? 0;
+  return n ? t(n === 1 ? 'fresh_kept_one' : 'fresh_kept', { n }) : t('fresh_ok');
+}
+
 /** Freshness popover content from meta.json. */
 export function renderFreshDetails(root, meta, { t, formatDateTime }) {
   root.replaceChildren();
   if (!meta) { root.append(el('p', {}, t('freshness_unknown'))); return; }
   const rows = [[t('fresh_updated'), `${formatDateTime(Date.parse(meta.updated_utc), 'UTC')} UTC`], [t('fresh_catalogue'), meta.catalogue_version], [t('fresh_count'), String(meta.tle_count)]];
   for (const [k, s] of Object.entries(meta.sources ?? {})) {
-    rows.push([t(`fresh_src_${k}`), s.ok ? t('fresh_ok') : s.ok === false ? t(s.errors.length === 1 ? 'fresh_fail_one' : 'fresh_fail', { n: s.errors.length }) : t('fresh_na')]);
+    rows.push([t(`fresh_src_${k}`), sourceStatus(s, t)]);
   }
   rows.push([t('fresh_stale'), meta.stale_tles?.length ? meta.stale_tles.join(', ') : t('fresh_none')]);
   root.append(el('dl', { class: 'facts' }, rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
@@ -78,7 +86,7 @@ export function renderFreshDetails(root, meta, { t, formatDateTime }) {
     root.append(el('h4', {}, t('alerts_title')));
     root.append(el('ul', { class: 'card-sources' }, meta.catalogue_alerts.map((a) => el('li', { class: a.kind === 'stale_elements' ? 'is-warn' : '' }, `${a.id}: ${t(`alert_${a.kind}`, { d: a.detail })}`))));
   }
-  const errs = Object.entries(meta.sources ?? {}).flatMap(([k, s]) => (s.errors ?? []).map((m) => `${k}: ${m}`));
+  const errs = Object.entries(meta.sources ?? {}).flatMap(([k, s]) => [...(s.errors ?? []), ...(s.warnings ?? [])].map((m) => `${k}: ${m}`));
   if (errs.length) root.append(el('details', {}, el('summary', {}, t('fresh_errors')), el('ul', {}, errs.slice(0, 20).map((m) => el('li', {}, m)))));
 }
 

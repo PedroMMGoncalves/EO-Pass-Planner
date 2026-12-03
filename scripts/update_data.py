@@ -10,8 +10,9 @@ Outputs: data/tles.json        {norad: {name, line1, line2, epoch, source, fetch
          data/tle_history/YYYY-MM-DD.json.gz  {norad: [{line1, line2, epoch} | {omm, epoch}, ...]}
          data/meta.json        last update, per-source status, stale TLEs
          --changes-file PATH   one line per change (used as the commit message)
-Exit code: 0 OK; 1 if any hard error (name mismatch, checksum failure, fetch
-failure). Good data is still written before exiting 1.
+Exit code: 0 OK; 1 if any hard error: name mismatch, checksum failure, a
+satellite without previous elements that cannot be fetched, or a fetch failing
+for PERSISTENT_FAILURE_H or longer. Good data is still written before exiting 1.
 
 Rules:
 - Never overwrite good data with an empty or failed fetch: a failed satellite
@@ -19,6 +20,12 @@ Rules:
 - Files are only rewritten when their content changes, and gzip is written
   with mtime=0, so an unchanged run produces no git diff.
 - A NORAD/OBJECT_NAME mismatch is a hard error and that TLE is not written.
+- CelesTrak outages are usually short. A satellite whose fetch fails keeps its
+  previous elements and is reported as a warning; it becomes an error only when
+  the failure persists for PERSISTENT_FAILURE_H (first failure time kept in
+  meta.json, sources.celestrak.failing_since). Failed satellites are retried
+  once after RETRY_PAUSE_S, and after BREAKER consecutive failures a pass stops
+  querying CelesTrak, so an outage cannot hold the job until its timeout.
 - Catalogue numbers above 99 999 do not fit the 5-digit TLE field. CelesTrak
   serves them only as OMM (JSON); those are stored as OMM and propagated with
   satellite.js json2satrec (same SGP4 mean elements).
@@ -39,6 +46,7 @@ import gzip
 import json
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import requests
@@ -54,6 +62,11 @@ USER_AGENT = "EO-Pass-Planner data updater (https://github.com/PedroMMGoncalves/
 HISTORY_DAYS = 400
 STALE_DAYS = 7
 REQUEST_PAUSE_S = 1.0
+TIMEOUT_S = (10, 20)          # connect, read (s)
+ATTEMPTS = 2                  # per request within one pass
+BREAKER = 3                   # consecutive failed satellites that end a pass
+RETRY_PAUSE_S = 60            # before the second pass over failed satellites
+PERSISTENT_FAILURE_H = 24     # a fetch failing for this long is an error
 
 
 # ---------- pure helpers (unit tested) ----------
@@ -172,26 +185,89 @@ def write_gz_if_changed(path: Path, obj) -> bool:
     return True
 
 
-def get(session: requests.Session, params: dict, retries: int = 3) -> str:
+class FetchFailed(RuntimeError):
+    """CelesTrak did not deliver a usable record (network, HTTP or format)."""
+
+
+def get(session: requests.Session, params: dict, attempts: int = ATTEMPTS) -> str:
+    """GET from CelesTrak. Client errors other than 429 are not retried."""
     last = None
-    for attempt in range(retries):
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(REQUEST_PAUSE_S * 2 ** attempt)
         try:
-            r = session.get(CELESTRAK, params=params, timeout=30)
-            if r.status_code == 200:
-                return r.text
-            last = f"HTTP {r.status_code}"
+            r = session.get(CELESTRAK, params=params, timeout=TIMEOUT_S)
         except requests.RequestException as exc:
-            last = str(exc)
-        time.sleep(REQUEST_PAUSE_S * 2 ** (attempt + 1))
-    raise RuntimeError(last or "unknown error")
+            last = type(exc).__name__
+            continue
+        if r.status_code == 200:
+            return r.text
+        last = f"HTTP {r.status_code}"
+        if 400 <= r.status_code < 500 and r.status_code != 429:
+            break
+    raise FetchFailed(last or "unknown error")
 
 
-def fetch_tles(catalogue: dict, old: dict, now: dt.datetime) -> tuple[dict, list[str], list[str]]:
-    """Return (tles, changes, errors). Failed satellites keep their old entry."""
-    session = requests.Session()
-    session.headers["User-Agent"] = USER_AGENT
-    tles = dict(old)
-    changes, errors = [], []
+def fetch_one(session: requests.Session, norad: int, expected: str, now: dt.datetime) -> tuple[dict | None, list[str]]:
+    """Fetch and validate one satellite: (entry, []) or (None, hard errors).
+
+    Raises FetchFailed when no usable record arrives. Catalogue numbers above
+    99 999 are fetched as OMM (JSON), the others as 3-line TLE.
+    """
+    if norad > 99999:
+        try:
+            data = json.loads(get(session, {"CATNR": norad, "FORMAT": "JSON"}))
+        except ValueError as exc:
+            raise FetchFailed(f"invalid JSON ({exc})") from exc
+        if not isinstance(data, list) or len(data) != 1:
+            raise FetchFailed(f"expected 1 OMM record, got {len(data) if isinstance(data, list) else type(data).__name__}")
+        omm = data[0]
+        errs = validate_omm(omm, norad, expected)
+        if errs:
+            return None, errs
+        return {"name": omm["OBJECT_NAME"], "omm": omm, "epoch": iso(omm_epoch(omm)),
+                "source": "celestrak-omm", "fetched": iso(now)}, []
+    text = get(session, {"CATNR": norad, "FORMAT": "TLE"})
+    parsed = parse_tle_text(text)
+    if len(parsed) != 1:
+        raise FetchFailed(f"expected 1 TLE, got {len(parsed)}: {text.strip()[:80]!r}")
+    name, l1, l2 = parsed[0]
+    errs = validate_tle(name, l1, l2, norad, expected)
+    if errs:
+        return None, errs
+    return {"name": name, "line1": l1, "line2": l2, "epoch": iso(epoch_from_line1(l1)),
+            "source": "celestrak", "fetched": iso(now)}, []
+
+
+def same_elements(a: dict | None, b: dict) -> bool:
+    if not a:
+        return False
+    if "omm" in b:
+        return a.get("omm") == b["omm"]
+    return a.get("line1") == b["line1"] and a.get("line2") == b["line2"]
+
+
+def parse_iso(s: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+@dataclass
+class TleFetch:
+    tles: dict
+    changes: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)    # hard: exit code 1
+    warnings: list[str] = field(default_factory=list)  # previous elements kept
+    failing_since: dict[str, str] = field(default_factory=dict)
+    unavailable: bool = False  # CelesTrak stopped answering in the last pass
+
+
+def fetch_tles(catalogue: dict, old: dict, now: dt.datetime, failing_since: dict | None = None,
+               session: requests.Session | None = None) -> TleFetch:
+    """Fetch every active catalogue satellite. Failed satellites keep their old entry."""
+    if session is None:
+        session = requests.Session()
+        session.headers["User-Agent"] = USER_AGENT
+    res = TleFetch(tles=dict(old))
 
     wanted: dict[int, str] = {}
     for e in catalogue["entries"]:
@@ -200,59 +276,65 @@ def fetch_tles(catalogue: dict, old: dict, now: dt.datetime) -> tuple[dict, list
         norad = e.get("norad_id")
         if not isinstance(norad, int):
             if e.get("cospar_id"):
-                errors.append(f"{e['id']}: no NORAD id; resolve from COSPAR {e['cospar_id']} "
-                              f"({CELESTRAK}?INTDES={e['cospar_id']}&FORMAT=JSON) and add it to the catalogue")
+                res.errors.append(f"{e['id']}: no NORAD id; resolve from COSPAR {e['cospar_id']} "
+                                  f"({CELESTRAK}?INTDES={e['cospar_id']}&FORMAT=JSON) and add it to the catalogue")
             continue
         wanted[norad] = e["object_name"]
 
-    for norad, expected in sorted(wanted.items()):
-        if norad > 99999:
+    def run_pass(norads: list[int]) -> dict[int, str]:
+        """One pass; returns {norad: reason} for satellites without a usable record."""
+        failed: dict[int, str] = {}
+        streak = 0
+        res.unavailable = False
+        for i, norad in enumerate(norads):
+            if streak >= BREAKER:
+                res.unavailable = True
+                for n in norads[i:]:
+                    failed[n] = f"not queried after {BREAKER} consecutive failures"
+                break
             try:
-                data = json.loads(get(session, {"CATNR": norad, "FORMAT": "JSON"}))
-                if len(data) != 1:
-                    raise RuntimeError(f"expected 1 OMM record, got {len(data)}")
-                omm = data[0]
-                errs = validate_omm(omm, norad, expected)
-                if errs:
-                    errors.extend(errs)
-                    continue
-                key = str(norad)
-                prev = old.get(key)
-                if prev and prev.get("omm") == omm:
-                    continue
-                tles[key] = {"name": omm["OBJECT_NAME"], "omm": omm, "epoch": iso(omm_epoch(omm)),
-                             "source": "celestrak-omm", "fetched": iso(now)}
-                changes.append(f"OMM {omm['OBJECT_NAME']} ({norad}) epoch {tles[key]['epoch']}")
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{norad}: fetch failed: {exc}")
+                entry, errs = fetch_one(session, norad, wanted[norad], now)
+            except FetchFailed as exc:
+                failed[norad] = str(exc)
+                streak += 1
+                continue
+            except Exception as exc:  # noqa: BLE001 - every failure is reported, none is fatal here
+                failed[norad] = f"{type(exc).__name__}: {exc}"
+                streak += 1
+                continue
             finally:
                 time.sleep(REQUEST_PAUSE_S)
-            continue
-        try:
-            text = get(session, {"CATNR": norad, "FORMAT": "TLE"})
-            parsed = parse_tle_text(text)
-            if len(parsed) != 1:
-                raise RuntimeError(f"expected 1 TLE, got {len(parsed)}: {text.strip()[:80]!r}")
-            name, l1, l2 = parsed[0]
-            errs = validate_tle(name, l1, l2, norad, expected)
+            streak = 0
             if errs:
-                errors.extend(errs)
+                res.errors.extend(errs)
                 continue
             key = str(norad)
-            prev = old.get(key)
-            if prev and prev.get("line1") == l1 and prev.get("line2") == l2:
-                continue
-            tles[key] = {
-                "name": name, "line1": l1, "line2": l2,
-                "epoch": iso(epoch_from_line1(l1)), "source": "celestrak", "fetched": iso(now),
-            }
-            changes.append(f"TLE {name} ({norad}) epoch {tles[key]['epoch']}")
-        except Exception as exc:  # noqa: BLE001 - every failure is reported, none is fatal here
-            errors.append(f"{norad}: fetch failed: {exc}")
-        finally:
-            time.sleep(REQUEST_PAUSE_S)
-    tles = dict(sorted(tles.items(), key=lambda kv: int(kv[0])))
-    return tles, changes, errors
+            if not same_elements(old.get(key), entry):
+                res.tles[key] = entry
+                kind = "OMM" if "omm" in entry else "TLE"
+                res.changes.append(f"{kind} {entry['name']} ({norad}) epoch {entry['epoch']}")
+        return failed
+
+    failed = run_pass(sorted(wanted))
+    if failed:
+        time.sleep(RETRY_PAUSE_S)
+        failed = run_pass(sorted(failed))
+
+    previous = failing_since or {}
+    for norad, reason in sorted(failed.items()):
+        key = str(norad)
+        since = previous.get(key, iso(now))
+        res.failing_since[key] = since
+        prev = old.get(key)
+        hours = (now - parse_iso(since)).total_seconds() / 3600
+        if prev is None:
+            res.errors.append(f"{norad}: fetch failed and no previous elements exist: {reason}")
+        elif hours >= PERSISTENT_FAILURE_H:
+            res.errors.append(f"{norad}: fetch failing since {since}: {reason}")
+        else:
+            res.warnings.append(f"{norad}: fetch failed ({reason}); previous elements kept, epoch {prev['epoch']}")
+    res.tles = dict(sorted(res.tles.items(), key=lambda kv: int(kv[0])))
+    return res
 
 
 def prune_history(today: dt.date) -> list[str]:
@@ -278,8 +360,12 @@ def main(argv: list[str] | None = None) -> int:
     catalogue = json.loads((DATA / "catalogue.json").read_text(encoding="utf-8"))
     tles_path = DATA / "tles.json"
     old = json.loads(tles_path.read_text(encoding="utf-8")) if tles_path.exists() else {}
+    meta_path = DATA / "meta.json"
+    meta_old = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    failing_old = meta_old.get("sources", {}).get("celestrak", {}).get("failing_since", {})
 
-    tles, changes, errors = fetch_tles(catalogue, old, now)
+    fetched = fetch_tles(catalogue, old, now, failing_old)
+    tles, changes, errors, warnings = fetched.tles, fetched.changes, fetched.errors, fetched.warnings
     write_if_changed(tles_path, dump_json(tles))
 
     day_path = HISTORY / f"{now.date().isoformat()}.json.gz"
@@ -299,7 +385,10 @@ def main(argv: list[str] | None = None) -> int:
     alerts = orbit_watch.catalogue_alerts(catalogue, tles, now)
 
     # Commercial constellations (members change; failures keep the old file).
-    members, member_errors = orbit_watch.constellation_members(plan_session, catalogue, now)
+    if fetched.unavailable:
+        members, member_errors = {}, ["not queried: CelesTrak stopped answering during this run; previous members kept"]
+    else:
+        members, member_errors = orbit_watch.constellation_members(plan_session, catalogue, now)
     if members:
         old_members = {}
         cpath = DATA / "tles_constellations.json"
@@ -310,14 +399,13 @@ def main(argv: list[str] | None = None) -> int:
             counts = ", ".join(f"{k} {len(v['members'])}" for k, v in members.items())
             changes.append(f"constellations: {counts}")
 
-    meta_path = DATA / "meta.json"
-    meta_old = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     stale = sorted(
         (int(k) for k, t in tles.items()
          if (now - dt.datetime.fromisoformat(t["epoch"].replace("Z", "+00:00"))).days > STALE_DAYS)
     )
     sources = {
-        "celestrak": {"ok": not errors, "errors": errors},
+        "celestrak": {"ok": not errors, "errors": errors, "warnings": warnings,
+                      "failing_since": fetched.failing_since},
         "esa_plans": {"ok": not plan_errors, "errors": plan_errors},
         "constellations": {"ok": not member_errors, "errors": member_errors},
     }
@@ -335,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
 
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
+    for w in warnings:
+        print(f"warning (CelesTrak): {w}", file=sys.stderr)
     for c in changes:
         print(c)
     if args.changes_file:

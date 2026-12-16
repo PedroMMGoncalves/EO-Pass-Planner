@@ -1,9 +1,15 @@
 {
- "updated_utc": "2026-12-15T17:55:18.549Z",
+ "updated_utc": "2026-12-16T08:16:59.786Z",
  "catalogue_version": "2026-12-03.1",
  "tle_count": 51,
  "stale_tles": [],
- "catalogue_alerts": [],
+ "catalogue_alerts": [
+  {
+   "id": "FLEX_FLORIS",
+   "kind": "note_expired",
+   "detail": "2026-12-15"
+  }
+ ],
  "sources": {
   "celestrak": {
    "ok": true,

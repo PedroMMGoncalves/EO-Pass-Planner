@@ -1,5 +1,5 @@
 {
- "updated_utc": "2026-12-31T04:23:56.420Z",
+ "updated_utc": "2026-12-31T13:40:49.365Z",
  "catalogue_version": "2026-12-03.1",
  "tle_count": 51,
  "stale_tles": [],
@@ -22,8 +22,11 @@
    "errors": []
   },
   "constellations": {
-   "ok": true,
-   "errors": []
+   "ok": false,
+   "errors": [
+    "PLANETSCOPE_SD: fetch failed: HTTPSConnectionPool(host='celestrak.org', port=443): Read timed out. (read timeout=60)",
+    "SKYSAT: fetch failed: HTTPSConnectionPool(host='celestrak.org', port=443): Read timed out. (read timeout=60)"
+   ]
   }
  }
 }

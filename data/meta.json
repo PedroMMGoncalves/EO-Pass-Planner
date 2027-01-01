@@ -1,9 +1,19 @@
 {
- "updated_utc": "2026-12-31T22:57:49.390Z",
+ "updated_utc": "2027-01-01T04:41:22.785Z",
  "catalogue_version": "2026-12-03.1",
  "tle_count": 51,
  "stale_tles": [],
  "catalogue_alerts": [
+  {
+   "id": "S2A_MSI",
+   "kind": "note_expired",
+   "detail": "2026-12-31"
+  },
+  {
+   "id": "ALOS2_PALSAR2",
+   "kind": "note_expired",
+   "detail": "2026-12-31"
+  },
   {
    "id": "FLEX_FLORIS",
    "kind": "note_expired",
